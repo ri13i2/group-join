@@ -29,7 +29,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 
 # ==========================================
-# 🎨 1. 커스텀 타이틀바 (VIP 대시보드 테마 적용)
+# 🎨 1. 커스텀 타이틀바 (VIP 대시보드 테마)
 # ==========================================
 class CustomTitleBar(QtWidgets.QWidget):
     def __init__(self, parent):
@@ -54,7 +54,7 @@ class CustomTitleBar(QtWidgets.QWidget):
         btn_min = QtWidgets.QPushButton("—")
         btn_close = QtWidgets.QPushButton("✕")
 
-        for btn in [btn_min, btn_close]:
+        for btn in (btn_min, btn_close):
             btn.setFixedSize(36, 36)
             btn.setCursor(QtGui.QCursor(Qt.PointingHandCursor))
             layout.addWidget(btn)
@@ -95,10 +95,12 @@ class JoinWorker(QThread):
     log_signal = pyqtSignal(str)
     finished_signal = pyqtSignal()
 
+    # 인증 메시지가 도착하는 시점을 기다리는 대기 시간 설정
     INITIAL_VERIFY_WAIT = 15.0
     FOLLOWUP_VERIFY_WAIT = 12.0
     MAX_VERIFY_WINDOW = 180.0
 
+    # 다른 신규 입장자의 인증 버튼을 잘못 누르지 않도록 본인 대상 여부 확인
     REQUIRE_PERSONAL_TARGET = True
 
     VERIFY_TERMS = ("인증", "확인", "입장", "참여", "구독", "가입", "버튼", "verify", "verification", "join")
@@ -150,6 +152,7 @@ class JoinWorker(QThread):
             path = parsed.path.strip('/')
             if not path:
                 raise ValueError("그룹 링크가 비어 있습니다.")
+            # 비공개 초대 링크(+ 또는 joinchat/)는 원본 유지
             if path.startswith('+') or path.startswith('joinchat/'):
                 return link, False
             if '/' not in path and path not in ('c', 's'):
@@ -161,6 +164,7 @@ class JoinWorker(QThread):
 
     @staticmethod
     def _is_recent(message, joined_at):
+        # 입장 직전~이후 도착한 메시지만 탐색
         msg_date = getattr(message, 'date', None)
         edit_date = getattr(message, 'edit_date', None)
         timestamps = []
@@ -185,6 +189,7 @@ class JoinWorker(QThread):
             return True
         if re.search(r'(?<!\d)' + re.escape(str(me.id)) + r'(?!\d)', text):
             return True
+        # 동명이인 오인식을 줄이기 위해 "이름님" 형태의 호칭만 매칭
         first_name = getattr(me, 'first_name', None)
         if first_name and len(first_name) >= 2:
             if re.search(r'(?<!\w)' + re.escape(first_name) + r'\s*님(?!\w)', text):
@@ -213,6 +218,7 @@ class JoinWorker(QThread):
             if parsed.scheme not in ('https', 'http') or parsed.hostname not in ('t.me', 'telegram.me', 'www.t.me'):
                 return False
             path = parsed.path.strip('/')
+            # 봇 start/댓글/웹앱 링크는 일반 채널 참가 대상에서 제외
             if not path or path.startswith(('s/', 'c/', 'share/', 'addstickers/')):
                 return False
             if parsed.query and ('start=' in parsed.query or 'startapp=' in parsed.query):
@@ -245,12 +251,14 @@ class JoinWorker(QThread):
         if not targeted and self.REQUIRE_PERSONAL_TARGET:
             self.log_signal.emit(
                 f"⚠️ [{msg.chat.id}] 인증 형태 메시지 발견 (ID {msg.id}), "
-                "하지만 내 계정 대상인지 확인되지 않아 자동 클릭 생략"
+                "내 계정 대상인지 확인되지 않아 자동 클릭 생략"
             )
             return False, False
 
         acted = False
         subscription_failed = False
+
+        # 선행 채널 구독 버튼 처리
         for button in buttons:
             label = str(getattr(button, 'text', '') or '')
             label_lower = label.lower()
@@ -270,9 +278,7 @@ class JoinWorker(QThread):
             channel_key = channel_target.lower() if is_public_channel else channel_target
             if channel_key in subscribed_channels:
                 continue
-            self.log_signal.emit(
-                f"🔗 [{msg.chat.id}] '{label}' 채널 참가: {url} → {channel_target}"
-            )
+            self.log_signal.emit(f"🔗 [{msg.chat.id}] '{label}' 채널 참가: {url} → {channel_target}")
             try:
                 await asyncio.wait_for(app.join_chat(channel_target), timeout=20)
                 subscribed_channels.add(channel_key)
@@ -285,8 +291,7 @@ class JoinWorker(QThread):
             except Exception as e:
                 subscription_failed = True
                 self.log_signal.emit(
-                    f"⚠️ [{msg.chat.id}] 채널 참가 실패: {channel_target} "
-                    f"({type(e).__name__}: {e})"
+                    f"⚠️ [{msg.chat.id}] 채널 참가 실패: {channel_target} ({type(e).__name__}: {e})"
                 )
                 if isinstance(e, FloodWait):
                     return acted, True
@@ -295,6 +300,7 @@ class JoinWorker(QThread):
             self.log_signal.emit(f"⚠️ [{msg.chat.id}] 구독 선행 조건 미완료. 콜백 클릭 보류")
             return acted, True
 
+        # 인증 완료/확인 콜백 버튼 탐색
         callback_buttons = []
         for button in buttons:
             data = getattr(button, 'callback_data', None)
@@ -363,8 +369,8 @@ class JoinWorker(QThread):
                 except Exception as e:
                     self.log_signal.emit(f"⚠️ [{msg.chat.id}] '{label}' 콜백 응답 오류: {type(e).__name__}: {e}")
                     self.log_signal.emit(
-                        f"ℹ️ [{msg.chat.id}] 응답 실패가 반드시 클릭 미처리를 뜻하진 않습니다. "
-                        "중복 클릭 없이 채금 상태를 확인하세요."
+                        f"ℹ️ [{msg.chat.id}] 응답 오류가 나도 실제 클릭이 반영되었을 수 있으니 "
+                        "중복 클릭 없이 채팅 상태를 확인하세요."
                     )
                     if isinstance(e, FloodWait):
                         return acted, True
@@ -377,6 +383,7 @@ class JoinWorker(QThread):
         examined = set()
         actions = 0
         candidates = list(buffer)
+
         try:
             async for message in app.get_chat_history(chat_id, limit=30):
                 candidates.append(message)
@@ -429,6 +436,7 @@ class JoinWorker(QThread):
             self.log_signal.emit(f"ℹ️ [{chat_id}] 수행된 인증 동작 없음")
 
     async def join_and_verify(self, app, target, me):
+        # 입장 직후 도착하는 인증 메시지를 놓치지 않도록 join_chat 전에 핸들러 등록
         messages = asyncio.Queue(maxsize=120)
         early_messages = deque(maxlen=120)
         current_chat_id = None
@@ -506,12 +514,14 @@ class JoinWorker(QThread):
                     break
                 if not link.strip():
                     continue
+
                 self.log_signal.emit(f"\n📊 [진행 상황] 총 {total_links}방 중 {idx}번째 방 진행 중 ({link.strip()})")
                 try:
                     target, is_public = self.normalize_link(link)
                 except ValueError as e:
                     self.log_signal.emit(f"❌ 링크 형식 오류: {e}")
                     continue
+
                 if is_public and target.lower() in joined_public_chats:
                     self.log_signal.emit(f"⚡ [초고속 스킵] 이미 참가한 공개방: {target}")
                     continue
@@ -636,7 +646,7 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
         content_layout.setContentsMargins(20, 15, 20, 20)
         content_layout.setSpacing(15)
 
-        # --- 1. API 및 로그인 섹션 ---
+        # 1. API 및 로그인 섹션
         api_group = QtWidgets.QGroupBox("1. API 및 계정 연동 (다이얼로그 로그인)")
         api_layout = QtWidgets.QVBoxLayout(api_group)
         api_layout.setContentsMargins(15, 25, 15, 15)
@@ -668,7 +678,7 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
         api_layout.addLayout(row2)
         content_layout.addWidget(api_group)
 
-        # --- 2. 타겟 홍보방 관리 섹션 ---
+        # 2. 타겟 홍보방 관리 섹션
         link_group = QtWidgets.QGroupBox("2. 타겟 홍보방 링크 리스트")
         link_layout = QtWidgets.QVBoxLayout(link_group)
         link_layout.setContentsMargins(15, 25, 15, 15)
@@ -706,7 +716,7 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
         link_layout.addWidget(self.list_links)
         content_layout.addWidget(link_group)
 
-        # --- 3. 시스템 로그 섹션 ---
+        # 3. 시스템 로그 섹션
         log_group = QtWidgets.QGroupBox("💻 시스템 라이브 콘솔 로그")
         log_layout = QtWidgets.QVBoxLayout(log_group)
         log_layout.setContentsMargins(15, 25, 15, 15)
@@ -720,7 +730,7 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
         log_layout.addWidget(self.log_view)
         content_layout.addWidget(log_group)
 
-        # --- 4. 하단 컨트롤 버튼 ---
+        # 4. 하단 컨트롤 버튼
         bottom_layout = QtWidgets.QHBoxLayout()
         bottom_layout.setSpacing(10)
 
@@ -743,7 +753,7 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
         main_layout.addLayout(content_layout)
 
     # ----------------------------------------
-    # 데이터 로드 / 세이브 / 텍스트 불러오기
+    # 설정 로드 / 저장 / 링크 관리
     # ----------------------------------------
     def load_config(self):
         if os.path.exists(CONFIG_FILE):
@@ -775,14 +785,15 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
 
     def add_link(self):
         link = self.inp_new_link.text().strip()
-        if link:
-            existing_links = [self.list_links.item(i).text() for i in range(self.list_links.count())]
-            if link not in existing_links:
-                self.list_links.addItem(link)
-                self.inp_new_link.clear()
-                self.save_config()
-            else:
-                QtWidgets.QMessageBox.warning(self, "중복", "이미 리스트에 존재하는 링크입니다.")
+        if not link:
+            return
+        existing_links = [self.list_links.item(i).text() for i in range(self.list_links.count())]
+        if link not in existing_links:
+            self.list_links.addItem(link)
+            self.inp_new_link.clear()
+            self.save_config()
+        else:
+            QtWidgets.QMessageBox.warning(self, "중복", "이미 리스트에 존재하는 링크입니다.")
 
     def del_link(self):
         current_row = self.list_links.currentRow()
@@ -843,7 +854,7 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
         self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
 
     # ----------------------------------------
-    # 다이얼로그 로그인 로직 (타임아웃 적용)
+    # 다이얼로그 로그인 로직
     # ----------------------------------------
     async def perform_full_login(self, phone, api_id, api_hash):
         app = Client("joiner_session", api_id=api_id, api_hash=api_hash, workdir=DATA_DIR)
@@ -908,7 +919,9 @@ class AutoJoinerApp(QtWidgets.QMainWindow):
             self.log("✅ 로그인 성공! 이제 세션이 유지되며 인입 시작이 가능합니다.")
             self.btn_start.setEnabled(True)
         except asyncio.TimeoutError:
-            QtWidgets.QMessageBox.critical(self, "로그인 실패", "텔레그램 서버 응답 시간이 초과되었습니다.\n네트워크 상태나 세션 파일을 확인해주세요.")
+            QtWidgets.QMessageBox.critical(
+                self, "로그인 실패", "텔레그램 서버 응답 시간이 초과되었습니다.\n네트워크 상태나 세션 파일을 확인해주세요."
+            )
             self.log("❌ 로그인 실패: 서버 응답 시간 초과 (Timeout)")
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "로그인 실패", f"오류가 발생했습니다:\n{type(e).__name__}: {str(e)}")
